@@ -168,6 +168,30 @@ LINKEDIN_FETCH_DESCRIPTION=false
 
 Then expand gradually once you confirm your IP is not immediately returning `429`.
 
+To target only specific countries, set `SEARCH_COUNTRY_CODES`:
+
+```env
+SEARCH_COUNTRY_CODES=DE
+```
+
+To expand one country into multiple city targets, set `COUNTRY_CITIES` using `COUNTRY=City A|City B` pairs separated by `;`:
+
+```env
+SEARCH_COUNTRY_CODES=DE
+COUNTRY_CITIES=DE=Berlin|Munich|Hamburg|Frankfurt
+```
+
+To give one country its own job-title list, set `COUNTRY_JOB_TITLES` using `COUNTRY=Role A|Role B` pairs separated by `;`:
+
+```env
+JOB_TITLES=Software Engineer,Backend Developer
+SEARCH_COUNTRY_CODES=DE
+COUNTRY_CITIES=DE=Berlin|Munich|Hamburg|Frankfurt
+COUNTRY_JOB_TITLES=DE=Backend Developer|Cloud Engineer|DevOps Engineer
+```
+
+In that example, only Germany is searched, Germany expands to four city targets, and Germany uses the country-specific role list instead of the global `JOB_TITLES`.
+
 Run the daily scheduler:
 
 ```bash
@@ -212,3 +236,20 @@ The scraper keeps the parallel design, but LinkedIn-specific defaults are intent
 - LinkedIn guest scraping is rate-limited. A 144-search run from one IP will often fail if you try to do it too fast. The defaults now bias toward reliability over raw speed.
 - Email delivery requires SMTP credentials. Gmail usually requires an App Password, not your regular account password.
 - The tailored outputs are text drafts and generated PDF files. Review before submission.
+
+
+
+      Reqruirements 
+      
+  * junior role. senior. 
+
+  * bio tech companies junior. 
+
+  * senior:-= health care , business analies. consultinng companies 
+
+  * 20 hours only. c2c. short period and long term work contract. 
+
+  * F1 status, opt. with only.
+
+  * standard knowledge for knowin HL7, FHIR, CDA, C-CDA, Interoperability, EHR. 
+

@@ -4,7 +4,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 import os
 
-from job_automation.defaults import COUNTRIES, DEFAULT_SITES, JOB_TITLES
+from job_automation.defaults import COUNTRIES, DEFAULT_SITES, ELENY_JOB_TITLES, JOB_TITLES
 from job_automation.models import SearchTarget
 
 try:
@@ -32,6 +32,56 @@ def _csv(value: str | None, fallback: list[str]) -> list[str]:
     return [item.strip() for item in value.split(",") if item.strip()]
 
 
+def _optional_csv(value: str | None) -> list[str]:
+    if not value:
+        return []
+    return [item.strip() for item in value.split(",") if item.strip()]
+
+
+def _country_job_titles(value: str | None) -> dict[str, list[str]]:
+    if not value:
+        return {}
+
+    parsed: dict[str, list[str]] = {}
+    for raw_entry in value.split(";"):
+        entry = raw_entry.strip()
+        if not entry:
+            continue
+
+        separator = "=" if "=" in entry else ":"
+        if separator not in entry:
+            continue
+
+        country_code, raw_titles = entry.split(separator, 1)
+        titles = [title.strip() for title in raw_titles.split("|") if title.strip()]
+        if titles:
+            parsed[country_code.strip().upper()] = titles
+
+    return parsed
+
+
+def _country_cities(value: str | None) -> dict[str, list[str]]:
+    if not value:
+        return {}
+
+    parsed: dict[str, list[str]] = {}
+    for raw_entry in value.split(";"):
+        entry = raw_entry.strip()
+        if not entry:
+            continue
+
+        separator = "=" if "=" in entry else ":"
+        if separator not in entry:
+            continue
+
+        country_code, raw_cities = entry.split(separator, 1)
+        cities = [city.strip() for city in raw_cities.split("|") if city.strip()]
+        if cities:
+            parsed[country_code.strip().upper()] = cities
+
+    return parsed
+
+
 def _path(value: str | None, default: Path | None = None) -> Path | None:
     if value:
         candidate = Path(value).expanduser()
@@ -49,6 +99,7 @@ class Settings:
     candidate_profile_path: Path = PROJECT_ROOT / "profiles" / "candidate_profile.md"
 
     job_titles: list[str] = field(default_factory=lambda: list(JOB_TITLES))
+    country_job_titles: dict[str, list[str]] = field(default_factory=dict)
     countries: list[SearchTarget] = field(default_factory=list)
     sites: list[str] = field(default_factory=lambda: list(DEFAULT_SITES))
     include_remote: bool = False
@@ -159,8 +210,9 @@ class Settings:
 
     def build_targets(self) -> list[SearchTarget]:
         targets: list[SearchTarget] = []
-        for job_title in self.job_titles:
-            for country in self.countries:
+        for country in self.countries:
+            titles = self.country_job_titles.get(country.country_code.upper(), self.job_titles)
+            for job_title in titles:
                 targets.append(
                     SearchTarget(
                         job_title=job_title,
@@ -188,14 +240,18 @@ class Settings:
 def load_settings() -> Settings:
     _load_dotenv()
 
+    country_filter = {code.upper() for code in _optional_csv(os.getenv("SEARCH_COUNTRY_CODES"))}
+    country_city_overrides = _country_cities(os.getenv("COUNTRY_CITIES"))
     countries = [
         SearchTarget(
             job_title="",
             country_code=item["code"],
             country_name=item["full"],
-            city=item["city"],
+            city=city,
         )
         for item in COUNTRIES
+        if not country_filter or item["code"].upper() in country_filter
+        for city in country_city_overrides.get(item["code"].upper(), [item["city"]])
     ]
 
     sites = _csv(os.getenv("JOB_SITES"), list(DEFAULT_SITES))
@@ -211,6 +267,7 @@ def load_settings() -> Settings:
         )
         or PROJECT_ROOT / "profiles" / "candidate_profile.md",
         job_titles=_csv(os.getenv("JOB_TITLES"), list(JOB_TITLES)),
+        country_job_titles=_country_job_titles(os.getenv("COUNTRY_JOB_TITLES")),
         countries=countries,
         sites=sites,
         include_remote=_as_bool(os.getenv("INCLUDE_REMOTE")),
