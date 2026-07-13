@@ -3,7 +3,6 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from pathlib import Path
 import os
-
 from job_automation.defaults import COUNTRIES, DEFAULT_SITES, ELENY_JOB_TITLES, JOB_TITLES
 from job_automation.models import SearchTarget
 
@@ -245,6 +244,9 @@ _CANDIDATE_DEFAULTS: dict[str, dict] = {
         "resume_pdf_env": "ERMIAS_RESUME_PDF_PATH",
         "sheets_worksheet": "Jobs",
         "sheets_remote_worksheet": "remote-jobs",
+        # Europe + UK focus
+        "country_codes": ["GB", "DE", "NL", "FR", "ES", "SE", "NO", "CH", "BE", "IT", "PL", "PT"],
+        "country_cities": {},
     },
     "eleny": {
         "profile": PROJECT_ROOT / "profiles" / "eleny_candidate_profile.md",
@@ -252,6 +254,9 @@ _CANDIDATE_DEFAULTS: dict[str, dict] = {
         "resume_pdf_env": "ELENY_RESUME_PDF_PATH",
         "sheets_worksheet": "Eleny Jobs",
         "sheets_remote_worksheet": "Eleny Remote Jobs",
+        # US focus
+        "country_codes": ["US"],
+        "country_cities": {"US": ["South Bend", "Chicago", "Indianapolis", "New York", "Boston", "Washington"]},
     },
 }
 
@@ -269,9 +274,13 @@ def load_settings(candidate: str = "ermias") -> Settings:
     resume_env_key: str = defaults["resume_pdf_env"]
     default_sheets_worksheet: str = defaults["sheets_worksheet"]
     default_sheets_remote_worksheet: str = defaults["sheets_remote_worksheet"]
+    default_country_codes: list[str] = defaults["country_codes"]
+    default_country_cities: dict[str, list[str]] = defaults["country_cities"]
 
-    country_filter = {code.upper() for code in _optional_csv(os.getenv("SEARCH_COUNTRY_CODES"))}
-    country_city_overrides = _country_cities(os.getenv("COUNTRY_CITIES"))
+    env_country_codes = _optional_csv(os.getenv("SEARCH_COUNTRY_CODES"))
+    country_filter = {code.upper() for code in (env_country_codes or default_country_codes)}
+    env_country_cities = os.getenv("COUNTRY_CITIES")
+    country_city_overrides = _country_cities(env_country_cities) if env_country_cities else default_country_cities
     countries = [
         SearchTarget(
             job_title="",
