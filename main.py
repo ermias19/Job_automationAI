@@ -15,21 +15,12 @@ def build_parser() -> argparse.ArgumentParser:
     )
     subparsers = parser.add_subparsers(dest="command", required=False)
 
-    def _add_candidate_arg(p: argparse.ArgumentParser) -> None:
-        p.add_argument(
-            "--candidate",
-            choices=["ermias", "eleny"],
-            default="ermias",
-            help="Which candidate profile to use: 'ermias' (software engineering) or 'eleny' (biomedical/biotech). Default: ermias.",
-        )
-
     run_parser = subparsers.add_parser("run", help="Run the full automation pipeline.")
     run_parser.add_argument(
         "--no-ai",
         action="store_true",
         help="Skip OpenAI scoring and use the heuristic fallback only.",
     )
-    _add_candidate_arg(run_parser)
 
     scrape_parser = subparsers.add_parser("scrape", help="Run only the scraper.")
     scrape_parser.add_argument(
@@ -37,7 +28,6 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Pretty-print the scraped JSON payload.",
     )
-    _add_candidate_arg(scrape_parser)
 
     recommend_parser = subparsers.add_parser(
         "recommend",
@@ -53,7 +43,6 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Skip OpenAI scoring and use the heuristic fallback only.",
     )
-    _add_candidate_arg(recommend_parser)
 
     phd_parser = subparsers.add_parser(
         "phd-run",
@@ -71,30 +60,30 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
-def run_pipeline(no_ai: bool = False, candidate: str = "ermias") -> dict[str, Any]:
+def run_pipeline(no_ai: bool = False) -> dict[str, Any]:
     from job_automation.pipeline import AutomationPipeline
 
-    settings = load_settings(candidate=candidate)
+    settings = load_settings()
     if no_ai:
         settings.openai_api_key = None
     pipeline = AutomationPipeline(settings)
     return pipeline.run()
 
 
-def run_scrape(pretty: bool = False, candidate: str = "ermias") -> None:
+def run_scrape(pretty: bool = False) -> None:
     from job_automation.scraper import JobScraper
 
-    settings = load_settings(candidate=candidate)
+    settings = load_settings()
     scraper = JobScraper(settings)
     payload = scraper.scrape_all()
     indent = 2 if pretty else None
     print(json.dumps(payload, indent=indent, ensure_ascii=True, default=str))
 
 
-def run_recommend(input_path: str, no_ai: bool = False, candidate: str = "ermias") -> dict[str, Any]:
+def run_recommend(input_path: str, no_ai: bool = False) -> dict[str, Any]:
     from job_automation.pipeline import AutomationPipeline
 
-    settings = load_settings(candidate=candidate)
+    settings = load_settings()
     if no_ai:
         settings.openai_api_key = None
     pipeline = AutomationPipeline(settings)
@@ -127,7 +116,6 @@ def main() -> None:
     if command == "run":
         result = run_pipeline(
             no_ai=getattr(args, "no_ai", False),
-            candidate=getattr(args, "candidate", "ermias"),
         )
         print(json.dumps(result, indent=2, ensure_ascii=True, default=str))
         return
@@ -135,7 +123,6 @@ def main() -> None:
     if command == "scrape":
         run_scrape(
             pretty=getattr(args, "pretty", False),
-            candidate=getattr(args, "candidate", "ermias"),
         )
         return
 
@@ -143,7 +130,6 @@ def main() -> None:
         result = run_recommend(
             input_path=getattr(args, "input"),
             no_ai=getattr(args, "no_ai", False),
-            candidate=getattr(args, "candidate", "ermias"),
         )
         print(json.dumps(result, indent=2, ensure_ascii=True, default=str))
         return

@@ -3,7 +3,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from pathlib import Path
 import os
-from job_automation.defaults import COUNTRIES, DEFAULT_SITES, ELENY_JOB_TITLES, JOB_TITLES
+from job_automation.defaults import COUNTRIES, DEFAULT_SITES, JOB_TITLES
 from job_automation.models import SearchTarget
 
 try:
@@ -96,7 +96,6 @@ class Settings:
     output_dir: Path = PROJECT_ROOT / "outputs"
     resume_pdf_path: Path | None = None
     candidate_profile_path: Path = PROJECT_ROOT / "profiles" / "candidate_profile.md"
-    candidate: str = "ermias"
 
     job_titles: list[str] = field(default_factory=lambda: list(JOB_TITLES))
     country_job_titles: dict[str, list[str]] = field(default_factory=dict)
@@ -237,50 +236,18 @@ class Settings:
         return targets
 
 
-_CANDIDATE_DEFAULTS: dict[str, dict] = {
-    "ermias": {
-        "profile": PROJECT_ROOT / "profiles" / "candidate_profile.md",
-        "job_titles": JOB_TITLES,
-        "resume_pdf_env": "ERMIAS_RESUME_PDF_PATH",
-        "sheets_worksheet": "Jobs",
-        "sheets_remote_worksheet": "remote-jobs",
-        # Europe + UK focus
-        "country_codes": ["GB", "DE", "NL", "FR", "ES", "SE", "NO", "CH", "BE", "IT", "PL", "PT"],
-        "country_cities": {},
-    },
-    "eleny": {
-        "profile": PROJECT_ROOT / "profiles" / "eleny_candidate_profile.md",
-        "job_titles": ELENY_JOB_TITLES,
-        "resume_pdf_env": "ELENY_RESUME_PDF_PATH",
-        "sheets_worksheet": "Eleny Jobs",
-        "sheets_remote_worksheet": "Eleny Remote Jobs",
-        # US focus
-        "country_codes": ["US"],
-        "country_cities": {"US": ["South Bend", "Chicago", "Indianapolis", "New York", "Boston", "Washington"]},
-    },
-}
+DEFAULT_PROFILE = PROJECT_ROOT / "profiles" / "candidate_profile.md"
+DEFAULT_COUNTRY_CODES = ["GB", "DE", "NL", "FR", "ES", "SE", "NO", "CH", "BE", "IT", "PL", "PT"]
+DEFAULT_COUNTRY_CITIES: dict[str, list[str]] = {}
 
 
-def load_settings(candidate: str = "ermias") -> Settings:
+def load_settings() -> Settings:
     _load_dotenv()
 
-    candidate = candidate.lower()
-    if candidate not in _CANDIDATE_DEFAULTS:
-        raise ValueError(f"Unknown candidate '{candidate}'. Valid options: {list(_CANDIDATE_DEFAULTS)}")
-
-    defaults = _CANDIDATE_DEFAULTS[candidate]
-    default_profile: Path = defaults["profile"]
-    default_job_titles: list[str] = defaults["job_titles"]
-    resume_env_key: str = defaults["resume_pdf_env"]
-    default_sheets_worksheet: str = defaults["sheets_worksheet"]
-    default_sheets_remote_worksheet: str = defaults["sheets_remote_worksheet"]
-    default_country_codes: list[str] = defaults["country_codes"]
-    default_country_cities: dict[str, list[str]] = defaults["country_cities"]
-
     env_country_codes = _optional_csv(os.getenv("SEARCH_COUNTRY_CODES"))
-    country_filter = {code.upper() for code in (env_country_codes or default_country_codes)}
+    country_filter = {code.upper() for code in (env_country_codes or DEFAULT_COUNTRY_CODES)}
     env_country_cities = os.getenv("COUNTRY_CITIES")
-    country_city_overrides = _country_cities(env_country_cities) if env_country_cities else default_country_cities
+    country_city_overrides = _country_cities(env_country_cities) if env_country_cities else DEFAULT_COUNTRY_CITIES
     countries = [
         SearchTarget(
             job_title="",
@@ -298,15 +265,14 @@ def load_settings(candidate: str = "ermias") -> Settings:
     default_workers = "2" if sites == ["linkedin"] else "20"
 
     return Settings(
-        candidate=candidate,
         output_dir=_path(os.getenv("OUTPUT_DIR"), PROJECT_ROOT / "outputs") or PROJECT_ROOT / "outputs",
-        resume_pdf_path=_path(os.getenv(resume_env_key) or os.getenv("RESUME_PDF_PATH")),
+        resume_pdf_path=_path(os.getenv("ERMIAS_RESUME_PDF_PATH") or os.getenv("RESUME_PDF_PATH")),
         candidate_profile_path=_path(
             os.getenv("CANDIDATE_PROFILE_PATH"),
-            default_profile,
+            DEFAULT_PROFILE,
         )
-        or default_profile,
-        job_titles=_csv(os.getenv("JOB_TITLES"), list(default_job_titles)),
+        or DEFAULT_PROFILE,
+        job_titles=_csv(os.getenv("JOB_TITLES"), list(JOB_TITLES)),
         country_job_titles=_country_job_titles(os.getenv("COUNTRY_JOB_TITLES")),
         countries=countries,
         sites=sites,
@@ -340,8 +306,8 @@ def load_settings(candidate: str = "ermias") -> Settings:
         minimum_fit_score=int(os.getenv("MINIMUM_FIT_SCORE", "70")),
         tailor_top_n=int(os.getenv("TAILOR_TOP_N", "10")),
         google_sheets_spreadsheet_id=os.getenv("GOOGLE_SHEETS_SPREADSHEET_ID") or None,
-        google_sheets_worksheet=os.getenv("GOOGLE_SHEETS_WORKSHEET") or default_sheets_worksheet,
-        google_sheets_remote_jobs_worksheet=os.getenv("GOOGLE_SHEETS_REMOTE_JOBS_WORKSHEET") or default_sheets_remote_worksheet,
+        google_sheets_worksheet=os.getenv("GOOGLE_SHEETS_WORKSHEET") or "Jobs",
+        google_sheets_remote_jobs_worksheet=os.getenv("GOOGLE_SHEETS_REMOTE_JOBS_WORKSHEET") or "remote-jobs",
         google_sheets_phd_report_worksheet=os.getenv(
             "GOOGLE_SHEETS_PHD_REPORT_WORKSHEET",
             "phd-research-report",

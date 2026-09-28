@@ -15,27 +15,6 @@ JOB_TITLES = [
     "Systems Engineer",
 ]
 
-ELENY_JOB_TITLES = [
-    "Healthcare Consultant",
-    "Healthcare Business Analyst",
-    "Healthcare Data Analyst",
-    "Healthcare Project Manager",
-    "Healthcare IT Consultant",
-    "Healthcare Strategy Consultant",
-    "Healthcare Operations Consultant",
-    "Healthcare Management Consultant",
-    "Healthcare Policy Analyst",
-    "Healthcare Quality Improvement Consultant",
-    "Healthcare System Analyst",
-    "EHR Integration Analyst",
-    "HL7 FHIR Consultant",
-    "Clinical Data Analyst",
-    "Biomedical Engineer",
-    "Bioengineering Research Assistant",
-    "Bioinformatics Analyst",
-    "Health Informatics Analyst",
-]
-
 COUNTRIES = [
     {"code": "US", "city": "South Bend", "full": "United States"},
     {"code": "IT", "city": "Pisa", "full": "Italy"},
