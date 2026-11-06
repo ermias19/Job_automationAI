@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor, as_completed
 import json
+import logging
 import time
 
 from job_automation.config import Settings
@@ -54,6 +55,33 @@ FIT_SCHEMA = {
     "required": ["assessments"],
 }
 
+COMPANY_SCOPE_VALUES = ["international", "local", "unknown"]
+
+COMPANY_SCOPE_SCHEMA = {
+    "type": "object",
+    "additionalProperties": False,
+    "properties": {
+        "companies": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "additionalProperties": False,
+                "properties": {
+                    "id": {"type": "string"},
+                    "scope": {"type": "string", "enum": COMPANY_SCOPE_VALUES},
+                    "office_countries": {
+                        "type": "array",
+                        "items": {"type": "string"},
+                    },
+                    "reason": {"type": "string"},
+                },
+                "required": ["id", "scope", "office_countries", "reason"],
+            },
+        }
+    },
+    "required": ["companies"],
+}
+
 TAILOR_SCHEMA = {
     "type": "object",
     "additionalProperties": False,
@@ -65,6 +93,9 @@ TAILOR_SCHEMA = {
     },
     "required": ["resume_markdown", "cover_letter_markdown", "email_intro", "resume_summary"],
 }
+
+
+logger = logging.getLogger(__name__)
 
 
 class OpenAIOrHeuristicEngine:
@@ -100,6 +131,40 @@ class OpenAIOrHeuristicEngine:
 
         return results
 
+    def classify_company_scopes(self, companies: list[dict]) -> dict[str, dict]:
+        """Classify companies as international, local, or unknown.
+
+        Returns {company_key: {"scope", "reason"}}. Companies in a batch that
+        fails are left out, so the caller treats them as unknown.
+        """
+        if not companies or not self.settings.openai_api_key:
+            return {}
+
+        batch_size = max(1, self.settings.company_scope_batch_size)
+        batches = [
+            companies[index : index + batch_size]
+            for index in range(0, len(companies), batch_size)
+        ]
+        results: dict[str, dict] = {}
+
+        with ThreadPoolExecutor(max_workers=max(1, self.settings.ai_max_workers)) as pool:
+            futures = {
+                pool.submit(self._classify_company_batch, batch): batch
+                for batch in batches
+            }
+            for future in as_completed(futures):
+                try:
+                    results.update(future.result())
+                except Exception:
+                    logger.warning(
+                        "Company scope classification failed for a batch of %s companies; "
+                        "they stay unknown",
+                        len(futures[future]),
+                        exc_info=True,
+                    )
+
+        return results
+
     def tailor_matches(self, matches: list[MatchResult]) -> list[MatchResult]:
         if not matches:
             return []
@@ -131,9 +196,14 @@ class OpenAIOrHeuristicEngine:
             "You are the local equivalent of an n8n OpenAI fit-filter node. "
             "For each job, first decide the strict n8n-style answer: would the candidate be a good fit, yes or no. "
             "Set ai_fit to true only when the role is a clear match for the candidate's profile, target markets, and seniority. "
-            "The candidate is Ermias Mulugeta, a backend and full-stack software engineer with 4+ years of experience "
-            "in Python, Django, Flask, FastAPI, Node.js, React, Next.js, Docker, Kubernetes, CI/CD, GitHub Actions, "
-            "PostgreSQL, MySQL, MongoDB, microservices, Linux, cybersecurity, QA automation, and cloud-native delivery. "
+            "The candidate is Ermias Mulugeta, a software engineer with 4+ years of experience building backend and "
+            "full-stack systems in Python, Django, Node.js, and Next.js, with PostgreSQL, MongoDB, Docker, CI/CD, "
+            "Linux, QA automation, and security (CTF environment) work. "
+            "He also does applied research in AI/LLMs, software testing, and distributed systems: he is a Research "
+            "Software Engineer at the University of Illinois Urbana-Champaign working on LLM-based mutation testing, "
+            "was a Research Fellow Engineer at CNIT, and is an open-source contributor to Kubernetes "
+            "(SIG API Machinery). He holds an MSc in Computer Science and Networking from the University of Pisa. "
+            "The candidate_background in the input is the source of truth for his experience. "
             "He is based in Pisa, Italy, open to remote, EU-based, and UK relocation roles, with no sponsorship required. "
             "Prefer software engineer, backend, full-stack, Python, platform, DevOps, cloud, and early-career engineering roles. "
             "Penalize obvious mismatches such as spontaneous applications, internship-only roles with no engineering depth, "
@@ -166,6 +236,72 @@ class OpenAIOrHeuristicEngine:
 
         for job in jobs:
             results.setdefault(job.dedupe_key(), self._heuristic_fit(job))
+        return results
+
+    def _classify_company_batch(self, companies: list[dict]) -> dict[str, dict]:
+        system_prompt = (
+            "You classify employers by geographic footprint for a job seeker in Europe who only "
+            "wants to work for internationally operating companies, not for companies that exist "
+            "in a single country. For each company decide whether it has offices, or legal "
+            "entities with staff, in more than one country. "
+            "Use scope 'international' when the company, or the corporate group it belongs to, "
+            "has offices in two or more countries. A national subsidiary or branch of a larger "
+            "group, such as 'PwC Deutschland' or 'Capgemini Italia', counts as international. "
+            "Use scope 'local' when the company operates in one country only, even if it has "
+            "several offices inside that country or sells to customers abroad. Public-sector "
+            "bodies, municipal utilities, regional agencies, and single-country small businesses "
+            "are local. "
+            "Use scope 'unknown' when you do not recognise the company and cannot tell. Do not "
+            "guess from a generic name. A legal form such as GmbH, AG, Srl, SpA, or BV says "
+            "nothing either way. "
+            "In office_countries, list the countries where you know the company or its group has "
+            "offices, most important first, at most six. Answer 'international' only when you "
+            "can name at least two; if you can name just one, answer 'local' or 'unknown'. "
+            "linkedin_home_country is where the company's LinkedIn page is registered and "
+            "hiring_in lists the countries of its current job postings; treat both as context, "
+            "not as proof of an office. "
+            "In reason, give one sentence a job seeker can check. "
+            "Return exactly one entry per input company and copy its id unchanged. "
+            'Respond with JSON shaped as {"companies": [{"id": "...", '
+            '"scope": "international|local|unknown", "office_countries": ["..."], '
+            '"reason": "..."}]}.'
+        )
+        # The model echoes a short id rather than the company name, which it can
+        # alter when the name has unusual characters.
+        key_by_id = {str(index): company["company_key"] for index, company in enumerate(companies)}
+        response = self._call_json(
+            schema_name="company_scope_batch",
+            schema=COMPANY_SCOPE_SCHEMA,
+            system_prompt=system_prompt,
+            payload={
+                "companies": [
+                    {
+                        "id": str(index),
+                        "company_name": company["company_name"],
+                        "linkedin_home_country": company.get("linkedin_home_country", ""),
+                        "hiring_in": company.get("hiring_in", []),
+                    }
+                    for index, company in enumerate(companies)
+                ]
+            },
+        )
+
+        results: dict[str, dict] = {}
+        for item in response.get("companies", []):
+            key = key_by_id.get(str(item.get("id", "")).strip())
+            scope = str(item.get("scope", "")).strip().lower()
+            if key is None or scope not in COMPANY_SCOPE_VALUES:
+                continue
+            reason = str(item.get("reason", "")).strip()
+            countries = {
+                str(value).strip().lower()
+                for value in item.get("office_countries") or []
+                if str(value).strip()
+            }
+            if scope == "international" and len(countries) < 2:
+                scope = "unknown"
+                reason = f"Model could not name offices in two countries. {reason}".strip()
+            results[key] = {"scope": scope, "reason": reason}
         return results
 
     def _tailor_one(self, match: MatchResult) -> TailoredArtifacts:

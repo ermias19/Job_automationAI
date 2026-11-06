@@ -192,6 +192,30 @@ COUNTRY_JOB_TITLES=DE=Backend Developer|Cloud Engineer|DevOps Engineer
 
 In that example, only Germany is searched, Germany expands to four city targets, and Germany uses the country-specific role list instead of the global `JOB_TITLES`.
 
+### International companies only
+
+By default the pipeline keeps only jobs at companies that operate in more than one country, and drops companies that exist in a single country (for example a firm with offices only in Germany). The filter runs after scraping and before fit scoring, so the `MAX_JOBS_FOR_AI` budget is spent on eligible companies.
+
+A company counts as international when any of these holds:
+
+1. Its LinkedIn page is registered in a different country from the job. `sg.linkedin.com/company/quest-global` hiring in Florence is a Singapore-based company with an Italian office.
+2. The same scrape contains its postings in two or more countries.
+3. The OpenAI model can name offices in at least two countries. This covers companies hiring in their home country, such as Siemens in Germany.
+
+Companies the model does not recognise are marked `unknown` and dropped. With `--no-ai` or no `OPENAI_API_KEY`, only rules 1 and 2 apply, so every company hiring in its home country is `unknown`.
+
+```env
+INTERNATIONAL_COMPANIES_ONLY=true
+KEEP_UNKNOWN_COMPANY_SCOPE=false
+COMPANY_SCOPE_BATCH_SIZE=25
+```
+
+- `INTERNATIONAL_COMPANIES_ONLY=false` turns the filter off.
+- `KEEP_UNKNOWN_COMPANY_SCOPE=true` keeps `unknown` companies and drops only those confirmed `local`.
+- `COMPANY_SCOPE_BATCH_SIZE` is the number of companies sent to the model per request.
+
+Each run writes `company_scope.json` with the verdict, the evidence, and a `kept` flag for every company, so you can see why a company was dropped.
+
 Run the daily scheduler:
 
 ```bash
@@ -209,6 +233,7 @@ python3 job_scraper_server.py
 Each run creates a folder under `outputs/<run_id>/` with:
 
 - `raw_jobs.json`
+- `company_scope.json` (when the international-company filter is on)
 - `matched_jobs.csv`
 - `matched_remote_jobs.csv`
 - `phd_research_report.csv`

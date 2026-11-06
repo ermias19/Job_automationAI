@@ -113,6 +113,10 @@ class Settings:
     scraper_request_jitter_max_seconds: float = 4.0
     max_search_targets: int | None = None
 
+    international_companies_only: bool = True
+    keep_unknown_company_scope: bool = False
+    company_scope_batch_size: int = 25
+
     openai_api_key: str | None = None
     openai_model: str = "gpt-4.1-mini"
     ai_batch_size: int = 5
@@ -298,6 +302,12 @@ def load_settings() -> Settings:
             if os.getenv("MAX_SEARCH_TARGETS")
             else None
         ),
+        international_companies_only=_as_bool(
+            os.getenv("INTERNATIONAL_COMPANIES_ONLY"),
+            default=True,
+        ),
+        keep_unknown_company_scope=_as_bool(os.getenv("KEEP_UNKNOWN_COMPANY_SCOPE")),
+        company_scope_batch_size=int(os.getenv("COMPANY_SCOPE_BATCH_SIZE", "25")),
         openai_api_key=os.getenv("OPENAI_API_KEY") or None,
         openai_model=os.getenv("OPENAI_MODEL", "gpt-4.1-mini"),
         ai_batch_size=int(os.getenv("AI_BATCH_SIZE", "5")),

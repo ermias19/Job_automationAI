@@ -491,6 +491,21 @@ class BaseWorksheetExporter:
             self._repair_legacy_rows_if_needed(worksheet=worksheet, target_headers=target_headers)
             return existing_headers, None
 
+        contiguous_from_a = header_row[: len(existing_headers)] == existing_headers
+        only_new_trailing_columns = (
+            contiguous_from_a
+            and target_headers[: len(existing_headers)] == existing_headers
+        )
+        if only_new_trailing_columns:
+            # Existing columns keep their positions, so the data rows are left
+            # alone and only the header row grows to the right.
+            try:
+                self._write_headers_at_a1(worksheet, target_headers)
+                return target_headers, None
+            except Exception:
+                logger.warning("Could not extend header row; using existing headers as-is")
+                return existing_headers, None
+
         try:
             self._migrate_existing_rows_to_target_headers(
                 worksheet=worksheet,

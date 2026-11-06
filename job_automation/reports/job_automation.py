@@ -36,6 +36,9 @@ JOB_AUTOMATION_HEADERS = [
     "Phase",
     "Run ID",
     "Searched At",
+    # New columns go at the end so existing sheet rows keep their positions.
+    "Company Scope",
+    "Company Scope Reason",
 ]
 
 
@@ -99,4 +102,6 @@ def _build_job_automation_row(run_id: str, searched_at: str, match: MatchResult)
         "Phase": "",
         "Run ID": run_id,
         "Searched At": searched_at,
+        "Company Scope": match.job.company_scope,
+        "Company Scope Reason": match.job.company_scope_reason,
     }

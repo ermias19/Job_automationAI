@@ -8,6 +8,7 @@ from pathlib import Path
 import re
 
 from job_automation.ai import OpenAIOrHeuristicEngine
+from job_automation.company_scope import CompanyScopeFilter
 from job_automation.config import Settings
 from job_automation.emailer import Emailer
 from job_automation.latex_renderer import LatexResumeRenderer
@@ -54,9 +55,10 @@ class AutomationPipeline:
         logger.info("Loaded candidate background")
 
         weekly_jobs = self._filter_recent_jobs(scraped_jobs)
-        jobs_for_ai = self._rank_jobs(weekly_jobs)[: self.settings.max_jobs_for_ai]
-        logger.info("Selected %s jobs for evaluation", len(jobs_for_ai))
         engine = OpenAIOrHeuristicEngine(self.settings, background)
+        eligible_jobs = self._filter_international_companies(weekly_jobs, engine, output_dir)
+        jobs_for_ai = self._rank_jobs(eligible_jobs)[: self.settings.max_jobs_for_ai]
+        logger.info("Selected %s jobs for evaluation", len(jobs_for_ai))
         latex_renderer = LatexResumeRenderer(self.settings)
         assessments = engine.evaluate_jobs(jobs_for_ai)
         logger.info("Completed fit evaluation for %s jobs", len(assessments))
@@ -85,9 +87,14 @@ class AutomationPipeline:
         export_info = exporter.export(run_id, searched_at, matches, output_dir)
         logger.info("Export finished via %s", export_info["remote_status"])
 
+        scope_note = (
+            f"{len(eligible_jobs)} at international companies, "
+            if self.settings.international_companies_only
+            else ""
+        )
         summary = (
-            f"Run {run_id}: scraped {len(scraped_jobs)} jobs, evaluated {len(jobs_for_ai)}, "
-            f"kept {len(matches)} matches."
+            f"Run {run_id}: scraped {len(scraped_jobs)} jobs, {scope_note}"
+            f"evaluated {len(jobs_for_ai)}, kept {len(matches)} matches."
         )
         email_sent = Emailer(self.settings).send_summary(run_id, matches, summary)
         logger.info("Email sent: %s", email_sent)
@@ -96,6 +103,8 @@ class AutomationPipeline:
             "run_id": run_id,
             "searched_at": searched_at,
             "scraped_jobs": len(scraped_jobs),
+            "international_companies_only": self.settings.international_companies_only,
+            "jobs_after_company_filter": len(eligible_jobs),
             "evaluated_jobs": len(jobs_for_ai),
             "matches": len(matches),
             "csv_path": export_info["csv_path"],
@@ -157,6 +166,19 @@ class AutomationPipeline:
                 job.job_title.lower(),
             ),
         )
+
+    def _filter_international_companies(
+        self,
+        jobs: list[JobListing],
+        engine: OpenAIOrHeuristicEngine,
+        output_dir: Path,
+    ) -> list[JobListing]:
+        if not self.settings.international_companies_only:
+            return jobs
+
+        kept, report = CompanyScopeFilter(self.settings, engine).apply(jobs)
+        self._write_json(output_dir / "company_scope.json", [asdict(item) for item in report])
+        return kept
 
     def _filter_recent_jobs(self, jobs: list[JobListing]) -> list[JobListing]:
         max_hours = max(1, int(self.settings.hours_old))

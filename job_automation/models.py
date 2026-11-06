@@ -38,6 +38,8 @@ class JobListing:
     search_title: str
     search_country: str
     raw: dict = field(default_factory=dict)
+    company_scope: str = ""
+    company_scope_reason: str = ""
 
     def dedupe_key(self) -> str:
         link = self.apply_link.strip().lower()
