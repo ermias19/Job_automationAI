@@ -1,0 +1,8 @@
+Grazie per il collegamento, $first_name.
+
+$intro_line
+? $sponsor_line
+? $pitch_short
+
+Posso inviarle il mio CV. Sarebbe disponibile per una breve chiamata?
+$my_first_name

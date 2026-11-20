@@ -1,0 +1,8 @@
+Thanks for connecting, $first_name.
+
+$intro_line
+? $sponsor_line
+? $pitch_short
+
+Happy to send my CV. Would you be open to a short call?
+$my_first_name

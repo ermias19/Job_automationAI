@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 from job_automation.models import MatchResult
-from job_automation.reports.links import local_path_hyperlink
 
 
 JOB_AUTOMATION_HEADERS = [
@@ -18,7 +17,6 @@ JOB_AUTOMATION_HEADERS = [
     "Company URL",
     "Job Summary",
     "AI Fit",
-    "Resume Doc",
     "Fit Score",
     "Recommendation",
     "Decision",
@@ -26,10 +24,6 @@ JOB_AUTOMATION_HEADERS = [
     "Missing Skills",
     "Candidate Highlights",
     "Resume Focus",
-    "Resume Summary",
-    "Resume Path",
-    "Cover Letter Path",
-    "Email Intro Path",
     "Source Site",
     "Search Title",
     "Search Country",
@@ -39,7 +33,32 @@ JOB_AUTOMATION_HEADERS = [
     # New columns go at the end so existing sheet rows keep their positions.
     "Company Scope",
     "Company Scope Reason",
+    "Visa Sponsorship",
+    "Language Requirement",
+    # Filled in by hand when applying.
+    "Salary Answer",
+    "Start Date Answer",
+    "Referral",
+    "Applied Date",
+    "Reply Date",
+    # Formulas, written by the sheet exporter (blank in the local CSV/XLSX).
+    "Days to Reply",
+    "Prior Company Applications",
+    # Filled by the run.
+    "Sponsorship Check",
+    "Recruiter Message",
 ]
+
+# Columns the candidate fills in on the sheet, and formula columns the sheet
+# exporter writes; the run itself leaves both blank.
+MANUAL_TRACKER_HEADERS = [
+    "Salary Answer",
+    "Start Date Answer",
+    "Referral",
+    "Applied Date",
+    "Reply Date",
+]
+FORMULA_TRACKER_HEADERS = ["Days to Reply", "Prior Company Applications"]
 
 
 def build_job_automation_rows(
@@ -52,24 +71,6 @@ def build_job_automation_rows(
 
 def _build_job_automation_row(run_id: str, searched_at: str, match: MatchResult) -> dict:
     summary = match.job.job_summary or match.job.job_description_formatted
-    resume_doc = (
-        match.artifacts.resume_doc_title
-        if match.artifacts and match.artifacts.resume_doc_title
-        else f"Resume - {match.job.job_title} @ {match.job.company_name}"
-    )
-    resume_path = (
-        str(match.artifacts.resume_path) if match.artifacts and match.artifacts.resume_path else ""
-    )
-    cover_letter_path = (
-        str(match.artifacts.cover_letter_path)
-        if match.artifacts and match.artifacts.cover_letter_path
-        else ""
-    )
-    email_intro_path = (
-        str(match.artifacts.email_intro_path)
-        if match.artifacts and match.artifacts.email_intro_path
-        else ""
-    )
     return {
         "Job Title": match.job.job_title,
         "Company": match.job.company_name,
@@ -84,7 +85,6 @@ def _build_job_automation_row(run_id: str, searched_at: str, match: MatchResult)
         "Company URL": match.job.company_url,
         "Job Summary": summary,
         "AI Fit": "Yes" if match.assessment.ai_fit else "No",
-        "Resume Doc": resume_doc,
         "Fit Score": match.assessment.fit_score,
         "Recommendation": match.assessment.recommendation,
         "Decision": match.assessment.decision,
@@ -92,10 +92,6 @@ def _build_job_automation_row(run_id: str, searched_at: str, match: MatchResult)
         "Missing Skills": " | ".join(match.assessment.missing_skills),
         "Candidate Highlights": " | ".join(match.assessment.candidate_highlights),
         "Resume Focus": " | ".join(match.assessment.resume_focus),
-        "Resume Summary": match.artifacts.resume_summary if match.artifacts else "",
-        "Resume Path": local_path_hyperlink(resume_path, "Open Resume"),
-        "Cover Letter Path": local_path_hyperlink(cover_letter_path, "Open Cover Letter"),
-        "Email Intro Path": local_path_hyperlink(email_intro_path, "Open Email Intro"),
         "Source Site": match.job.source_site,
         "Search Title": match.job.search_title,
         "Search Country": match.job.search_country,
@@ -104,4 +100,9 @@ def _build_job_automation_row(run_id: str, searched_at: str, match: MatchResult)
         "Searched At": searched_at,
         "Company Scope": match.job.company_scope,
         "Company Scope Reason": match.job.company_scope_reason,
+        "Visa Sponsorship": match.assessment.visa_sponsorship,
+        "Language Requirement": match.assessment.language_requirement,
+        **{header: "" for header in MANUAL_TRACKER_HEADERS + FORMULA_TRACKER_HEADERS},
+        "Sponsorship Check": match.assessment.sponsorship_note,
+        "Recruiter Message": match.assessment.recruiter_message,
     }

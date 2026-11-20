@@ -1,0 +1,1 @@
+Buongiorno $first_name, sono interessato alla posizione di $role in $company e vorrei collegarmi. Grazie, $my_first_name

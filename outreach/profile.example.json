@@ -1,0 +1,13 @@
+{
+  "name": "Ermias Mulugeta Teklehaimanot",
+  "email": "",
+  "phone": "",
+  "linkedin": "",
+  "default_cv": "",
+  "pitch_en": "I'm a software engineer with about 5 years in Python backend and full-stack work (Django, FastAPI, Node.js, Next.js, Docker, CI/CD), and I contribute to Kubernetes (SIG API Machinery). I finished my MSc in Computer Science and Networking at the University of Pisa in April 2026.",
+  "pitch_short_en": "I'm a Python backend / full-stack engineer (about 5 years, Django, Docker, CI/CD) and a Kubernetes contributor.",
+  "pitch_it": "Sono un ingegnere software con circa 5 anni di esperienza in sviluppo backend Python e full-stack (Django, FastAPI, Node.js, Next.js, Docker, CI/CD) e contribuisco a Kubernetes (SIG API Machinery). Ho conseguito la laurea magistrale in Computer Science and Networking all'Università di Pisa ad aprile 2026.",
+  "pitch_short_it": "Sono un ingegnere backend Python / full-stack (circa 5 anni, Django, Docker, CI/CD) e contribuisco a Kubernetes.",
+  "availability_en": "",
+  "availability_it": ""
+}

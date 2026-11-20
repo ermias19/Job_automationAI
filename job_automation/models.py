@@ -12,9 +12,15 @@ class SearchTarget:
     country_name: str
     city: str
     remote: bool = False
+    # Set for the big tech searches: LinkedIn company IDs to filter on, and a
+    # LinkedIn location name such as "European Union" instead of city/country.
+    company_ids: tuple[int, ...] = ()
+    location_name: str = ""
 
     @property
     def location(self) -> str:
+        if self.location_name:
+            return self.location_name
         if self.remote:
             return self.country_name
         return f"{self.city}, {self.country_name}"
@@ -90,6 +96,12 @@ class FitAssessment:
     missing_skills: list[str] = field(default_factory=list)
     resume_focus: list[str] = field(default_factory=list)
     candidate_highlights: list[str] = field(default_factory=list)
+    # One of job_automation.visa.VISA_SPONSORSHIP_VALUES; "" until assessed.
+    visa_sponsorship: str = ""
+    # Human languages the listing asks for, as the AI read them.
+    language_requirement: str = ""
+    sponsorship_note: str = ""
+    recruiter_message: str = ""
 
 
 @dataclass

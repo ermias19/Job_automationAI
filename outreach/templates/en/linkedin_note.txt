@@ -1,0 +1,1 @@
+Hi $first_name, $intro_inline I'm a Python backend engineer in Pisa and would like to connect. Thanks, $my_first_name

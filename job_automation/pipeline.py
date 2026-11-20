@@ -7,11 +7,11 @@ import logging
 from pathlib import Path
 import re
 
+from job_automation import visa
 from job_automation.ai import OpenAIOrHeuristicEngine
 from job_automation.company_scope import CompanyScopeFilter
-from job_automation.config import Settings
+from job_automation.config import Settings, round_robin
 from job_automation.emailer import Emailer
-from job_automation.latex_renderer import LatexResumeRenderer
 from job_automation.models import JobListing, MatchResult
 from job_automation.resume import load_candidate_background
 from job_automation.scraper import JobScraper
@@ -57,9 +57,9 @@ class AutomationPipeline:
         weekly_jobs = self._filter_recent_jobs(scraped_jobs)
         engine = OpenAIOrHeuristicEngine(self.settings, background)
         eligible_jobs = self._filter_international_companies(weekly_jobs, engine, output_dir)
-        jobs_for_ai = self._rank_jobs(eligible_jobs)[: self.settings.max_jobs_for_ai]
+        visa_ok_jobs = self._filter_visa(eligible_jobs, engine)
+        jobs_for_ai = self._rank_jobs(visa_ok_jobs)[: self.settings.max_jobs_for_ai]
         logger.info("Selected %s jobs for evaluation", len(jobs_for_ai))
-        latex_renderer = LatexResumeRenderer(self.settings)
         assessments = engine.evaluate_jobs(jobs_for_ai)
         logger.info("Completed fit evaluation for %s jobs", len(assessments))
 
@@ -71,16 +71,6 @@ class AutomationPipeline:
         ]
         matches.sort(key=lambda item: item.assessment.fit_score, reverse=True)
         logger.info("Kept %s matches after scoring", len(matches))
-
-        tailored_matches = engine.tailor_matches(matches[: self.settings.tailor_top_n])
-        logger.info("Generated tailored artifacts for %s matches", len(tailored_matches))
-        artifact_index = {
-            match.job.dedupe_key(): match.artifacts for match in tailored_matches
-        }
-        for match in matches:
-            match.artifacts = artifact_index.get(match.job.dedupe_key())
-            if match.artifacts:
-                self._persist_artifacts(output_dir, match, latex_renderer)
 
         searched_at = started_at.isoformat()
         exporter = SheetExporter(self.settings)
@@ -111,11 +101,14 @@ class AutomationPipeline:
             "xlsx_path": export_info.get("xlsx_path", ""),
             "remote_jobs_csv_path": export_info.get("remote_jobs_csv_path", ""),
             "remote_jobs_xlsx_path": export_info.get("remote_jobs_xlsx_path", ""),
+            "faang_jobs_csv_path": export_info.get("faang_jobs_csv_path", ""),
+            "faang_jobs_xlsx_path": export_info.get("faang_jobs_xlsx_path", ""),
             "phd_report_csv_path": export_info.get("phd_report_csv_path", ""),
             "phd_report_xlsx_path": export_info.get("phd_report_xlsx_path", ""),
             "remote_export": export_info["remote_status"],
             "jobs_remote_export": export_info.get("jobs_remote_status", ""),
             "remote_jobs_remote_export": export_info.get("remote_jobs_remote_status", ""),
+            "faang_jobs_remote_export": export_info.get("faang_jobs_remote_status", ""),
             "email_sent": email_sent,
             "summary": summary,
             "output_dir": str(output_dir),
@@ -124,48 +117,49 @@ class AutomationPipeline:
         logger.info("Pipeline run %s complete", run_id)
         return result
 
-    def _persist_artifacts(
-        self,
-        output_dir: Path,
-        match: MatchResult,
-        latex_renderer: LatexResumeRenderer,
-    ) -> None:
-        artifact_dir = output_dir / "applications" / match.job.storage_slug()
-        artifact_dir.mkdir(parents=True, exist_ok=True)
-
-        resume_text_path = artifact_dir / "resume.txt"
-        cover_letter_path = artifact_dir / "cover_letter.txt"
-        email_intro_path = artifact_dir / "email_intro.txt"
-
-        resume_text_path.write_text(match.artifacts.resume_markdown, encoding="utf-8")
-        cover_letter_path.write_text(match.artifacts.cover_letter_markdown, encoding="utf-8")
-        email_intro_path.write_text(match.artifacts.email_intro, encoding="utf-8")
-
-        resume_pdf_path = latex_renderer.render_resume_pdf(
-            artifact_dir=artifact_dir,
-            doc_title=match.artifacts.resume_doc_title
-            or f"Resume - {match.job.job_title} @ {match.job.company_name}",
-            resume_text=match.artifacts.resume_markdown,
-        )
-
-        match.artifacts.resume_text_path = resume_text_path
-        match.artifacts.resume_pdf_path = resume_pdf_path
-        match.artifacts.resume_path = resume_pdf_path or resume_text_path
-        match.artifacts.cover_letter_path = cover_letter_path
-        match.artifacts.email_intro_path = email_intro_path
-
     @staticmethod
     def _rank_jobs(jobs):
+        """Order jobs for scoring, taking one country, then one search title, at a time in turn.
+
+        Only the first ``max_jobs_for_ai`` are scored, so a plain sort would
+        hand the whole budget to whichever country has the most listings. Within
+        a country the search titles take turns too, and each title keeps
+        LinkedIn's relevance order (sorting by company name used to spend the
+        whole budget on companies starting with A and B).
+        """
         priority = {"linkedin": 0, "glassdoor": 1, "indeed": 2}
-        return sorted(
+        # sorted() is stable, so jobs with equal keys keep the scraper's order.
+        ranked = sorted(
             jobs,
             key=lambda job: (
                 priority.get(job.source_site.lower(), 10),
                 0 if job.job_description_formatted else 1,
-                job.company_name.lower(),
-                job.job_title.lower(),
             ),
         )
+        by_country: dict[str, dict[str, list]] = {}
+        for job in ranked:
+            country = by_country.setdefault((job.search_country or "").upper(), {})
+            country.setdefault((job.search_title or "").lower(), []).append(job)
+        return round_robin(
+            [round_robin(list(by_country[country].values())) for country in sorted(by_country)]
+        )
+
+    def _filter_visa(self, jobs: list[JobListing], engine: OpenAIOrHeuristicEngine) -> list[JobListing]:
+        """Drop jobs the visa rule would veto anyway, before they use scoring budget."""
+        check = engine._known_sponsor()
+        require = self.settings.require_visa_sponsorship_offer
+        kept = [job for job in jobs if visa.worth_scoring(job, require, check)]
+        counts: dict[str, int] = {}
+        for job in kept:
+            value = visa.resolve_sponsorship(job, "", check)
+            counts[value] = counts.get(value, 0) + 1
+        logger.info(
+            "Visa filter kept %s/%s jobs before scoring (%s)",
+            len(kept),
+            len(jobs),
+            ", ".join(f"{key} {value}" for key, value in sorted(counts.items())),
+        )
+        return kept
 
     def _filter_international_companies(
         self,

@@ -7,6 +7,7 @@ import time
 
 from job_automation.config import Settings
 from job_automation.models import FitAssessment, JobListing, MatchResult, TailoredArtifacts
+from job_automation import visa
 
 
 FIT_SCHEMA = {
@@ -37,6 +38,11 @@ FIT_SCHEMA = {
                         "type": "array",
                         "items": {"type": "string"},
                     },
+                    "visa_sponsorship": {
+                        "type": "string",
+                        "enum": ["offered", "not_offered", "not_mentioned", "not_needed"],
+                    },
+                    "language_requirement": {"type": "string"},
                 },
                 "required": [
                     "job_key",
@@ -48,6 +54,8 @@ FIT_SCHEMA = {
                     "missing_skills",
                     "resume_focus",
                     "candidate_highlights",
+                    "visa_sponsorship",
+                    "language_requirement",
                 ],
             },
         }
@@ -96,6 +104,27 @@ TAILOR_SCHEMA = {
 
 
 logger = logging.getLogger(__name__)
+
+# Default candidate brief for the fit prompt. Another candidate sets
+# CANDIDATE_BRIEF_PATH to a text file written the same way.
+ERMIAS_BRIEF = (
+    "Seniority rule: judge the level from candidate_background, not from the title alone. Count his real experience "
+    "from the CV (about 5 years including an internship and contract roles, MSc finished April 2026) and compare it "
+    "with the years and scope the listing asks for. A Senior title is fine when the listing's requirements fit that "
+    "experience; set ai_fit to false and decision to skip when the role clearly needs more, such as Staff, Principal, "
+    "Lead, Head, VP or people-management roles, or many more years than he has, and say so in reasoning. "
+    "The candidate is Ermias Mulugeta, a software engineer with 4+ years of experience building backend and "
+    "full-stack systems in Python, Django, Node.js, and Next.js, with PostgreSQL, MongoDB, Docker, CI/CD, "
+    "Linux, QA automation, and security (CTF environment) work. "
+    "He also does applied research in AI/LLMs, software testing, and distributed systems: he is a Research "
+    "Software Engineer at the University of Illinois Urbana-Champaign working on LLM-based mutation testing, "
+    "was a Research Fellow Engineer at CNIT, and is an open-source contributor to Kubernetes "
+    "(SIG API Machinery). He holds an MSc in Computer Science and Networking from the University of Pisa. "
+    "He is open to roles in any country where the employer sponsors a visa, and to remote roles. "
+    "Prefer software engineer, backend, full-stack, Python, platform, DevOps, cloud, and early-career engineering roles. "
+    "Penalize obvious mismatches such as spontaneous applications, internship-only roles with no engineering depth, "
+    "or roles clearly unrelated to software engineering."
+)
 
 
 class OpenAIOrHeuristicEngine:
@@ -190,24 +219,32 @@ class OpenAIOrHeuristicEngine:
     def _evaluate_batch(self, jobs: list[JobListing]) -> dict[str, FitAssessment]:
         payload = {
             "candidate_background": self.candidate_background[:16000],
-            "jobs": [job.ai_payload() for job in jobs],
+            "jobs": [
+                {**job.ai_payload(), "needs_visa_sponsorship": visa.needs_sponsorship(job)}
+                for job in jobs
+            ],
         }
+        countries = visa.authorized_label()
         system_prompt = (
             "You are the local equivalent of an n8n OpenAI fit-filter node. "
             "For each job, first decide the strict n8n-style answer: would the candidate be a good fit, yes or no. "
             "Set ai_fit to true only when the role is a clear match for the candidate's profile, target markets, and seniority. "
-            "The candidate is Ermias Mulugeta, a software engineer with 4+ years of experience building backend and "
-            "full-stack systems in Python, Django, Node.js, and Next.js, with PostgreSQL, MongoDB, Docker, CI/CD, "
-            "Linux, QA automation, and security (CTF environment) work. "
-            "He also does applied research in AI/LLMs, software testing, and distributed systems: he is a Research "
-            "Software Engineer at the University of Illinois Urbana-Champaign working on LLM-based mutation testing, "
-            "was a Research Fellow Engineer at CNIT, and is an open-source contributor to Kubernetes "
-            "(SIG API Machinery). He holds an MSc in Computer Science and Networking from the University of Pisa. "
-            "The candidate_background in the input is the source of truth for his experience. "
-            "He is based in Pisa, Italy, open to remote, EU-based, and UK relocation roles, with no sponsorship required. "
-            "Prefer software engineer, backend, full-stack, Python, platform, DevOps, cloud, and early-career engineering roles. "
-            "Penalize obvious mismatches such as spontaneous applications, internship-only roles with no engineering depth, "
-            "or roles clearly unrelated to software engineering. "
+            "The candidate_background in the input is the source of truth for the candidate's experience. "
+            + self._candidate_brief()
+            + " "
+            f"The candidate is based in {self.settings.candidate_location}. "
+            f"Visa rule: the candidate already has the right to work in {countries}, so roles located there need no sponsorship. "
+            "For any role elsewhere the candidate needs the employer to sponsor a visa or work permit. "
+            "Each job carries needs_visa_sponsorship; when it is true, read the description for sponsorship language. "
+            f"Set visa_sponsorship to 'not_needed' for roles in {countries}, 'offered' when the listing says it sponsors visas "
+            "or work permits or supports relocation with a visa, 'not_offered' when it says sponsorship is unavailable or "
+            "demands an existing right to work, EU citizenship, or a valid permit, and 'not_mentioned' otherwise. "
+            "When needs_visa_sponsorship is true and the answer is 'not_offered', set ai_fit to false and decision to skip, "
+            "whatever the technical fit, and say so in reasoning. "
+            "Set language_requirement to the human languages the listing requires or prefers, with the level when stated, "
+            "for example 'German C1 (required)' or 'English; Dutch a plus', and 'English' when only English is implied. "
+            "The candidate's languages are in candidate_background; when a required language is one the candidate does not "
+            "have at that level, set ai_fit to false and decision to skip, and say so in reasoning. "
             "Use decision values keep, review, or skip. "
             "Use recommendation values strong_match, good_match, stretch, or skip. "
             "Return only the JSON schema provided."
@@ -232,11 +269,60 @@ class OpenAIOrHeuristicEngine:
                 candidate_highlights=[
                     str(value) for value in item.get("candidate_highlights", [])
                 ],
+                visa_sponsorship=str(item.get("visa_sponsorship", "")),
+                language_requirement=str(item.get("language_requirement", "")).strip(),
             )
 
         for job in jobs:
             results.setdefault(job.dedupe_key(), self._heuristic_fit(job))
+            self._apply_visa_rule(job, results[job.dedupe_key()])
         return results
+
+    def _candidate_brief(self) -> str:
+        """Who the candidate is and which roles fit: CANDIDATE_BRIEF_PATH, or Ermias's brief."""
+        path = self.settings.candidate_brief_path
+        if path is not None:
+            if not path.exists():
+                raise FileNotFoundError(f"CANDIDATE_BRIEF_PATH not found: {path}")
+            return " ".join(path.read_text(encoding="utf-8").split())
+        return ERMIAS_BRIEF
+
+    def _known_sponsor(self):
+        if getattr(self, "_known_sponsor_check", None) is None:
+            self._known_sponsor_check = visa.known_sponsor_check(self.settings)
+        return self._known_sponsor_check
+
+    def _apply_visa_rule(self, job: JobListing, assessment: FitAssessment) -> None:
+        """Settle the sponsorship verdict and veto the match when it rules the job out.
+
+        The model's answer is a hint; the location rule and the listing's own
+        wording decide, so a job outside the authorized countries that says "no sponsorship" is
+        dropped even when the model scored it highly.
+        """
+        assessment.visa_sponsorship = visa.resolve_sponsorship(
+            job,
+            assessment.visa_sponsorship,
+            self._known_sponsor(),
+        )
+        check = self._known_sponsor()
+        assessment.sponsorship_note = visa.sponsorship_note(
+            job, assessment.visa_sponsorship, check.legal_name(job)
+        )
+        assessment.recruiter_message = visa.recruiter_message(
+            job, assessment.visa_sponsorship, self.settings.candidate_location
+        )
+        reason = visa.blocks_match(
+            job,
+            assessment.visa_sponsorship,
+            self.settings.require_visa_sponsorship_offer,
+        )
+        if not reason:
+            return
+        if assessment.ai_fit or assessment.decision != "skip":
+            assessment.ai_fit = False
+            assessment.decision = "skip"
+            assessment.recommendation = "skip"
+            assessment.reasoning = f"{reason} {assessment.reasoning}".strip()
 
     def _classify_company_batch(self, companies: list[dict]) -> dict[str, dict]:
         system_prompt = (
@@ -402,7 +488,7 @@ class OpenAIOrHeuristicEngine:
             "Heuristic fallback used because OpenAI was not configured or failed. "
             "The score was based on title alignment, seniority cues, and any matching technical keywords."
         )
-        return FitAssessment(
+        assessment = FitAssessment(
             ai_fit=ai_fit,
             fit_score=min(score, 100),
             decision=decision,
@@ -412,6 +498,8 @@ class OpenAIOrHeuristicEngine:
             resume_focus=["Highlight directly relevant engineering experience."],
             candidate_highlights=highlights,
         )
+        self._apply_visa_rule(job, assessment)
+        return assessment
 
     def _heuristic_tailor(self, match: MatchResult) -> TailoredArtifacts:
         focus_items = match.assessment.resume_focus or [
@@ -432,7 +520,7 @@ class OpenAIOrHeuristicEngine:
             )
         else:
             resume_markdown = (
-                f"Ermias Mulugeta Teklehaimanot\n"
+                f"{self.settings.candidate_name}\n"
                 f"{target_header}\n"
                 f"Application focus:\n{bullet_block}\n"
             )
@@ -441,7 +529,7 @@ class OpenAIOrHeuristicEngine:
             f"I am applying for the {match.job.job_title} role at {match.job.company_name}. "
             f"My background aligns with the technical focus of the role, and I would "
             f"value the opportunity to contribute.\n\n"
-            f"Best regards,\nErmias Mulugeta Teklehaimanot\n"
+            f"Best regards,\n{self.settings.candidate_name}\n"
         )
         email_intro = (
             f"Hello, I am interested in the {match.job.job_title} opportunity at "

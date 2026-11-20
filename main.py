@@ -3,6 +3,7 @@
 import argparse
 import json
 import logging
+import os
 from pathlib import Path
 from typing import Any
 
@@ -11,7 +12,11 @@ from job_automation.config import load_settings
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        description="Scrape jobs, score fit, tailor application assets, and export results."
+        description="Scrape jobs, score fit, and export results."
+    )
+    parser.add_argument(
+        "--profile",
+        help="Candidate profile: loads profiles/<name>.env on top of .env (e.g. --profile eyasu).",
     )
     subparsers = parser.add_subparsers(dest="command", required=False)
 
@@ -31,7 +36,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     recommend_parser = subparsers.add_parser(
         "recommend",
-        help="Run AI recommendation and CV tailoring on an existing scraped-jobs JSON file.",
+        help="Run AI recommendation on an existing scraped-jobs JSON file.",
     )
     recommend_parser.add_argument(
         "--input",
@@ -111,6 +116,8 @@ def main() -> None:
     logging.getLogger("openai").setLevel(logging.WARNING)
     parser = build_parser()
     args = parser.parse_args()
+    if args.profile:
+        os.environ["JOB_PROFILE"] = args.profile
     command = args.command or "run"
 
     if command == "run":

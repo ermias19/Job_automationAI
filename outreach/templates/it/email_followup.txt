@@ -1,0 +1,11 @@
+Subject: Re: $role in $company
+Buongiorno $first_name,
+
+le scrivo di nuovo brevemente riguardo alla posizione di $role in $company.
+? $sponsor_followup
+Se la posizione è seguita da un collega, le sarei grato se potesse indicarmelo.
+
+Grazie,
+$my_name
+
+$footer_line

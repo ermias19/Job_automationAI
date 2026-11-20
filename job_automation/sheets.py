@@ -9,6 +9,7 @@ from typing import Any
 
 from job_automation.config import Settings
 from job_automation.defaults import DEFAULT_PHD_REPORT_HEADERS, DEFAULT_SHEET_HEADERS
+from job_automation.faang import is_big_tech_job
 from job_automation.models import JobListing, MatchResult
 from job_automation.reports import build_job_automation_rows, build_phd_role_rows
 
@@ -16,8 +17,8 @@ logger = logging.getLogger(__name__)
 
 
 class SheetExporter:
-    """Coordinator that exports two independent report streams:
-    1) Jobs sheet
+    """Coordinator that exports independent report streams:
+    1) Jobs sheet (onsite), remote-jobs sheet, and faang-jobs sheet
     2) PhD roles sheet
     """
 
@@ -25,6 +26,7 @@ class SheetExporter:
         self.settings = settings
         self.job_exporter = JobAutomationWorksheetExporter(settings)
         self.remote_job_exporter = RemoteJobsWorksheetExporter(settings)
+        self.faang_job_exporter = FaangJobsWorksheetExporter(settings)
         self.phd_exporter = PhdRoleWorksheetExporter(settings)
 
     def export(
@@ -36,8 +38,12 @@ class SheetExporter:
     ) -> dict:
         onsite_matches: list[MatchResult] = []
         remote_matches: list[MatchResult] = []
+        faang_matches: list[MatchResult] = []
         for match in matches:
-            if self._is_remote_job(match.job):
+            # FAANG first: those jobs live on their own sheet, remote or not.
+            if is_big_tech_job(match.job, self.settings.faang_companies):
+                faang_matches.append(match)
+            elif self._is_remote_job(match.job):
                 remote_matches.append(match)
             else:
                 onsite_matches.append(match)
@@ -72,6 +78,21 @@ class SheetExporter:
             worksheet_title="remote-jobs",
         )
 
+        faang_job_rows = build_job_automation_rows(
+            run_id=run_id,
+            searched_at=searched_at,
+            matches=faang_matches,
+        )
+        faang_csv_path = output_dir / "matched_faang_jobs.csv"
+        self._write_local_csv(faang_csv_path, faang_job_rows, DEFAULT_SHEET_HEADERS)
+        faang_xlsx_path = output_dir / "matched_faang_jobs.xlsx"
+        faang_xlsx_written = self._write_local_xlsx(
+            faang_xlsx_path,
+            faang_job_rows,
+            DEFAULT_SHEET_HEADERS,
+            worksheet_title="faang-jobs",
+        )
+
         jobs_remote_status = "skipped"
         if job_rows:
             jobs_remote_status = self._export_jobs_only_remote(
@@ -88,24 +109,39 @@ class SheetExporter:
                 export_label="Remote Jobs",
             )
 
-        remote_status = jobs_remote_status
-        if remote_jobs_remote_status != "skipped":
-            if jobs_remote_status == "skipped":
-                remote_status = f"remote_jobs:{remote_jobs_remote_status}"
-            elif jobs_remote_status == remote_jobs_remote_status:
-                remote_status = jobs_remote_status
-            else:
-                remote_status = f"jobs:{jobs_remote_status};remote_jobs:{remote_jobs_remote_status}"
+        faang_jobs_remote_status = "skipped"
+        if faang_job_rows:
+            faang_jobs_remote_status = self._export_jobs_only_remote(
+                exporter=self.faang_job_exporter,
+                rows=faang_job_rows,
+                export_label="FAANG Jobs",
+            )
+
+        statuses = {
+            "jobs": jobs_remote_status,
+            "remote_jobs": remote_jobs_remote_status,
+            "faang_jobs": faang_jobs_remote_status,
+        }
+        used = {label: status for label, status in statuses.items() if status != "skipped"}
+        if not used:
+            remote_status = "skipped"
+        elif len(set(used.values())) == 1 and "jobs" in used:
+            remote_status = jobs_remote_status
+        else:
+            remote_status = ";".join(f"{label}:{status}" for label, status in used.items())
 
         return {
             "csv_path": str(csv_path),
             "xlsx_path": str(xlsx_path) if xlsx_written else "",
             "remote_jobs_csv_path": str(remote_csv_path),
             "remote_jobs_xlsx_path": str(remote_xlsx_path) if remote_xlsx_written else "",
+            "faang_jobs_csv_path": str(faang_csv_path),
+            "faang_jobs_xlsx_path": str(faang_xlsx_path) if faang_xlsx_written else "",
             "phd_report_csv_path": "",
             "phd_report_xlsx_path": "",
             "jobs_remote_status": jobs_remote_status,
             "remote_jobs_remote_status": remote_jobs_remote_status,
+            "faang_jobs_remote_status": faang_jobs_remote_status,
             "remote_status": remote_status,
         }
 
@@ -696,7 +732,10 @@ class JobAutomationWorksheetExporter(BaseWorksheetExporter):
         self._after_header_ready(worksheet=worksheet, headers=resolved_headers)
 
         phase_label = self._next_phase_label(worksheet=worksheet, headers=resolved_headers)
-        phase_rows = [self._attach_phase(row=row, phase=phase_label) for row in rows]
+        phase_rows = [
+            self._with_tracker_formulas(self._attach_phase(row=row, phase=phase_label), resolved_headers)
+            for row in rows
+        ]
         filtered_rows = self._filter_new_rows(
             worksheet=worksheet,
             headers=resolved_headers,
@@ -738,6 +777,97 @@ class JobAutomationWorksheetExporter(BaseWorksheetExporter):
             len(rows),
             len(rows) - len(filtered_rows),
         )
+
+    def append_via_apps_script(self, rows: list[dict]) -> None:
+        super().append_via_apps_script([self._with_tracker_formulas(row, self.headers) for row in rows])
+
+    # ---- Tracker formulas and prior-application coloring -------------------
+
+    def _job_worksheet_names(self) -> list[str]:
+        """Every job sheet, so an application on one counts on all of them."""
+        names = [
+            self.settings.google_sheets_worksheet,
+            self.settings.google_sheets_remote_jobs_worksheet,
+            self.settings.google_sheets_faang_jobs_worksheet,
+        ]
+        return list(dict.fromkeys(name for name in names if name))
+
+    def _prior_applications_formula(self, headers: list[str]) -> str:
+        """Applications to this row's company on any job sheet, not counting this row.
+
+        A row counts as applied when its Application Status is set (Applied,
+        Interview, Rejected or Accepted). Company names match exactly, ignoring case.
+        """
+        if "Company" not in headers or "Application Status" not in headers:
+            return ""
+        company = self._column_index_to_letter(headers.index("Company") + 1)
+        status = self._column_index_to_letter(headers.index("Application Status") + 1)
+        this_company = f"INDEX(${company}:${company},ROW())"
+        this_status = f"INDEX(${status}:${status},ROW())"
+        counts = "+".join(
+            f'IFERROR(COUNTIFS(INDIRECT("\'{name}\'!{company}:{company}"),{this_company},'
+            f'INDIRECT("\'{name}\'!{status}:{status}"),"<>"),0)'
+            for name in self._job_worksheet_names()
+        )
+        return f'=IF({this_company}="","",({counts})-({this_status}<>""))'
+
+    def _days_to_reply_formula(self, headers: list[str]) -> str:
+        if "Applied Date" not in headers or "Reply Date" not in headers:
+            return ""
+        applied = self._column_index_to_letter(headers.index("Applied Date") + 1)
+        replied = self._column_index_to_letter(headers.index("Reply Date") + 1)
+        applied_cell = f"INDEX(${applied}:${applied},ROW())"
+        replied_cell = f"INDEX(${replied}:${replied},ROW())"
+        return (
+            f'=IFERROR(IF(OR({applied_cell}="",{replied_cell}=""),"",'
+            f'{replied_cell}-{applied_cell}),"")'
+        )
+
+    def _with_tracker_formulas(self, row: dict, headers: list[str]) -> dict:
+        enriched = dict(row)
+        if "Prior Company Applications" in headers:
+            enriched["Prior Company Applications"] = self._prior_applications_formula(headers)
+        if "Days to Reply" in headers:
+            enriched["Days to Reply"] = self._days_to_reply_formula(headers)
+        return enriched
+
+    def _backfill_tracker_formulas(self, worksheet, headers: list[str]) -> None:
+        """Put the formula columns on every existing job row, including older rows."""
+        targets = [
+            (header, formula)
+            for header, formula in (
+                ("Prior Company Applications", self._prior_applications_formula(headers)),
+                ("Days to Reply", self._days_to_reply_formula(headers)),
+            )
+            if header in headers and formula
+        ]
+        if not targets or "Company" not in headers:
+            return
+        try:
+            values = worksheet.get_all_values()
+        except Exception:
+            logger.warning("Could not read rows to backfill tracker formulas")
+            return
+        if len(values) <= 1:
+            return
+
+        company_idx = headers.index("Company")
+        title_idx = headers.index("Job Title") if "Job Title" in headers else None
+        updates: list[dict] = []
+        for header, formula in targets:
+            column = self._column_index_to_letter(headers.index(header) + 1)
+            column_values = []
+            for raw_row in values[1:]:
+                company = raw_row[company_idx].strip() if company_idx < len(raw_row) else ""
+                title = raw_row[title_idx].strip() if title_idx is not None and title_idx < len(raw_row) else ""
+                is_job_row = bool(company) and not title.upper().startswith("PHASE ")
+                column_values.append([formula if is_job_row else ""])
+            updates.append({"range": f"{column}2:{column}{len(values)}", "values": column_values})
+        try:
+            self._ensure_grid_size(worksheet=worksheet, min_cols=len(headers))
+            worksheet.batch_update(updates, value_input_option="USER_ENTERED")
+        except Exception:
+            logger.warning("Could not backfill tracker formulas; new rows still get them")
 
     @staticmethod
     def _attach_phase(row: dict, phase: str) -> dict:
@@ -887,9 +1017,19 @@ class JobAutomationWorksheetExporter(BaseWorksheetExporter):
         except Exception:
             logger.warning("Could not apply status dropdown validation; continuing without validation")
 
-        self._apply_status_conditional_formatting(worksheet=worksheet, status_col_index=status_col_index)
+        self._backfill_tracker_formulas(worksheet=worksheet, headers=headers)
+        self._apply_status_conditional_formatting(
+            worksheet=worksheet,
+            status_col_index=status_col_index,
+            headers=headers,
+        )
 
-    def _apply_status_conditional_formatting(self, worksheet, status_col_index: int) -> None:
+    def _apply_status_conditional_formatting(
+        self,
+        worksheet,
+        status_col_index: int,
+        headers: list[str] | None = None,
+    ) -> None:
         spreadsheet = getattr(worksheet, "spreadsheet", None)
         if spreadsheet is None:
             logger.warning("Could not access spreadsheet object for conditional formatting")
@@ -912,6 +1052,9 @@ class JobAutomationWorksheetExporter(BaseWorksheetExporter):
 
             delete_indexes: list[int] = []
             for idx, rule in enumerate(rules):
+                if self._is_prior_applications_rule(rule):
+                    delete_indexes.append(idx)
+                    continue
                 ranges = rule.get("ranges", []) or []
                 for range_item in ranges:
                     if (
@@ -996,13 +1139,70 @@ class JobAutomationWorksheetExporter(BaseWorksheetExporter):
             ),
         ]
 
-        requests = delete_requests + add_requests
+        # Rules added at index 0 go on top, and the first matching rule wins:
+        # row colors first (yellow, then red above it), status colors above both.
+        row_requests = self._prior_applications_row_rules(sheet_id=sheet_id, headers=headers or [])
+        requests = delete_requests + row_requests + add_requests
         try:
             spreadsheet.batch_update({"requests": requests})
         except Exception:
             logger.warning("Could not apply conditional formatting for Application Status column")
 
+    _PRIOR_APPLICATIONS_RULE_PREFIX = "=AND(ISNUMBER($"
+
+    @classmethod
+    def _is_prior_applications_rule(cls, rule: dict) -> bool:
+        condition = (rule.get("booleanRule") or {}).get("condition") or {}
+        if condition.get("type") != "CUSTOM_FORMULA":
+            return False
+        values = condition.get("values") or [{}]
+        return str(values[0].get("userEnteredValue", "")).startswith(cls._PRIOR_APPLICATIONS_RULE_PREFIX)
+
+    def _prior_applications_row_rules(self, sheet_id: int, headers: list[str]) -> list[dict]:
+        """Color the whole row by how often the company was applied to already.
+
+        1-3 earlier applications: yellow. More than 3: red.
+        """
+        if "Prior Company Applications" not in headers:
+            return []
+        column = self._column_index_to_letter(headers.index("Prior Company Applications") + 1)
+        row_range = {
+            "sheetId": sheet_id,
+            "startRowIndex": 1,
+            "startColumnIndex": 0,
+            "endColumnIndex": len(headers),
+        }
+
+        def _rule(condition: str, color: dict) -> dict:
+            return {
+                "addConditionalFormatRule": {
+                    "rule": {
+                        "ranges": [row_range],
+                        "booleanRule": {
+                            "condition": {
+                                "type": "CUSTOM_FORMULA",
+                                "values": [
+                                    {"userEnteredValue": f"{self._PRIOR_APPLICATIONS_RULE_PREFIX}{column}2),{condition})"}
+                                ],
+                            },
+                            "format": {"backgroundColor": color},
+                        },
+                    },
+                    "index": 0,
+                }
+            }
+
+        return [
+            _rule(f"${column}2>=1", {"red": 1.0, "green": 0.95, "blue": 0.60}),
+            _rule(f"${column}2>3", {"red": 0.96, "green": 0.62, "blue": 0.62}),
+        ]
+
     def _repair_legacy_rows_if_needed(self, worksheet, target_headers: list[str]) -> None:
+        # The legacy layouts this repairs all had a "Resume Doc" column. A sheet
+        # without it was written with the current layout and needs no repair.
+        if "Resume Doc" not in target_headers:
+            return
+
         used_values = worksheet.get_all_values()
         if len(used_values) <= 1:
             return
@@ -1135,6 +1335,12 @@ class RemoteJobsWorksheetExporter(JobAutomationWorksheetExporter):
     @property
     def worksheet_name(self) -> str:
         return self.settings.google_sheets_remote_jobs_worksheet
+
+
+class FaangJobsWorksheetExporter(JobAutomationWorksheetExporter):
+    @property
+    def worksheet_name(self) -> str:
+        return self.settings.google_sheets_faang_jobs_worksheet
 
 
 class PhdRoleWorksheetExporter(BaseWorksheetExporter):

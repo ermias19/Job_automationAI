@@ -5,3 +5,25 @@ __pycache__/
 outputs/
 credentials/
 *.log
+
+# outreach tool: private data
+outreach/.env
+outreach/profile.json
+outreach/outreach.db
+outreach/outreach-log.csv
+outreach/cache/
+outreach/out/
+
+# macOS
+.DS_Store
+
+# Claude Code local settings
+.claude/settings.local.json
+
+# per-person profiles: CV paths, sheet IDs and personal details stay local.
+# Only the example templates are shared.
+profiles/*.env
+profiles/*_brief.md
+profiles/*_candidate_profile.md
+profiles/candidate_profile.md
+!profiles/example*

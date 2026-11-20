@@ -1,0 +1,2 @@
+company,role,job_url,location,applied,recruiter_name,recruiter_title,recruiter_email,email_source,recruiter_linkedin,recruiter_phone,phone_published,phone_source,cv_file,note,language,priority
+Example Srl,Python Developer,https://example.com/jobs/1,"Milan, Italy",yes,Giulia Rossi,Talent Acquisition,giulia.rossi@example.com,the job post,https://www.linkedin.com/in/example,,no,,,I built the billing system for a Django/Next.js product at Alfred.,en,80

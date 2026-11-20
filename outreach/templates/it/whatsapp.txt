@@ -1,0 +1,3 @@
+Buongiorno $first_name, sono $my_name. Ho trovato il suo numero su $phone_source. $intro_line
+? $sponsor_line
+Se preferisce non essere contattato qui, me lo dica e non le scriverò più.

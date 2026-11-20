@@ -4,6 +4,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 import os
 from job_automation.defaults import COUNTRIES, DEFAULT_SITES, JOB_TITLES
+from job_automation.faang import BIG_TECH_LINKEDIN_COMPANY_IDS, DEFAULT_FAANG_COMPANIES
 from job_automation.models import SearchTarget
 
 try:
@@ -14,9 +15,27 @@ except ImportError:  # pragma: no cover
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 
 
+def profile_env_path(name: str | None = None) -> Path | None:
+    """The env file for one candidate, ``profiles/<name>.env``, from JOB_PROFILE."""
+    name = (name if name is not None else os.getenv("JOB_PROFILE", "")).strip()
+    return PROJECT_ROOT / "profiles" / f"{name}.env" if name else None
+
+
 def _load_dotenv() -> None:
-    if load_dotenv is not None:
-        load_dotenv(PROJECT_ROOT / ".env")
+    """Load ``.env``, then the candidate profile's env file on top of it.
+
+    ``.env`` holds the shared secrets (OpenAI key, Google credentials). A
+    profile file such as ``profiles/eyasu.env`` overrides the per-person values:
+    resume, profile, job titles, countries, spreadsheet ID.
+    """
+    if load_dotenv is None:
+        return
+    load_dotenv(PROJECT_ROOT / ".env")
+    profile_env = profile_env_path()
+    if profile_env is not None:
+        if not profile_env.exists():
+            raise FileNotFoundError(f"JOB_PROFILE env file not found: {profile_env}")
+        load_dotenv(profile_env, override=True)
 
 
 def _as_bool(value: str | None, default: bool = False) -> bool:
@@ -81,6 +100,14 @@ def _country_cities(value: str | None) -> dict[str, list[str]]:
     return parsed
 
 
+def round_robin(groups: list[list]) -> list:
+    """Take one item from each group in turn until every group is used up."""
+    merged: list = []
+    for position in range(max((len(group) for group in groups), default=0)):
+        merged.extend(group[position] for group in groups if position < len(group))
+    return merged
+
+
 def _path(value: str | None, default: Path | None = None) -> Path | None:
     if value:
         candidate = Path(value).expanduser()
@@ -96,6 +123,12 @@ class Settings:
     output_dir: Path = PROJECT_ROOT / "outputs"
     resume_pdf_path: Path | None = None
     candidate_profile_path: Path = PROJECT_ROOT / "profiles" / "candidate_profile.md"
+    # Who the AI scores jobs for. Empty values fall back to Ermias (see ai.py).
+    candidate_name: str = "Ermias Mulugeta Teklehaimanot"
+    candidate_location: str = "Pisa, Italy"
+    candidate_brief_path: Path | None = None
+    # Countries where the candidate may already work: no visa sponsorship needed.
+    work_authorized_countries: list[str] = field(default_factory=lambda: ["IT"])
 
     job_titles: list[str] = field(default_factory=lambda: list(JOB_TITLES))
     country_job_titles: dict[str, list[str]] = field(default_factory=dict)
@@ -115,6 +148,12 @@ class Settings:
 
     international_companies_only: bool = True
     keep_unknown_company_scope: bool = False
+    # Outside Italy the candidate needs a visa. Listings that rule sponsorship
+    # out are always dropped; with this on, listings that stay silent are too.
+    require_visa_sponsorship_offer: bool = True
+    # UK jobs whose listing is silent count as sponsored when the company is
+    # on the Home Office register of licensed sponsors.
+    uk_sponsor_register: bool = True
     company_scope_batch_size: int = 25
 
     openai_api_key: str | None = None
@@ -128,6 +167,15 @@ class Settings:
     google_sheets_spreadsheet_id: str | None = None
     google_sheets_worksheet: str = "Jobs"
     google_sheets_remote_jobs_worksheet: str = "remote-jobs"
+    google_sheets_faang_jobs_worksheet: str = "faang-jobs"
+    faang_companies: list[str] = field(default_factory=lambda: list(DEFAULT_FAANG_COMPANIES))
+    # Extra searches filtered to the big tech LinkedIn company IDs. They always
+    # run, ahead of MAX_SEARCH_TARGETS, one per title and location.
+    big_tech_search: bool = True
+    big_tech_company_ids: list[int] = field(default_factory=lambda: list(BIG_TECH_LINKEDIN_COMPANY_IDS))
+    big_tech_search_titles: list[str] = field(default_factory=lambda: ["Software Engineer", "Backend Engineer"])
+    big_tech_search_locations: list[str] = field(default_factory=lambda: ["European Union", "United Kingdom"])
+    big_tech_results_per_search: int = 50
     google_sheets_phd_report_worksheet: str = "phd-research-report"
     google_service_account_json: Path | None = None
     google_apps_script_webapp_url: str | None = None
@@ -212,41 +260,69 @@ class Settings:
         return max(1, self.effective_scraper_workers())
 
     def build_targets(self) -> list[SearchTarget]:
-        targets: list[SearchTarget] = []
+        """Search targets, interleaved so every country gets an equal share.
+
+        Listing them country by country meant ``max_search_targets`` (or a
+        LinkedIn rate limit part-way through) left only the first countries
+        searched.
+        """
+        by_country: dict[str, list[SearchTarget]] = {}
         for country in self.countries:
             titles = self.country_job_titles.get(country.country_code.upper(), self.job_titles)
+            country_targets = by_country.setdefault(country.country_code.upper(), [])
             for job_title in titles:
-                targets.append(
-                    SearchTarget(
-                        job_title=job_title,
-                        country_code=country.country_code,
-                        country_name=country.country_name,
-                        city=country.city,
-                        remote=False,
-                    )
-                )
-                if self.include_remote:
-                    targets.append(
+                for remote in (False, True) if self.include_remote else (False,):
+                    country_targets.append(
                         SearchTarget(
                             job_title=job_title,
                             country_code=country.country_code,
                             country_name=country.country_name,
                             city=country.city,
-                            remote=True,
+                            remote=remote,
                         )
                     )
+        targets = round_robin(list(by_country.values()))
         if self.max_search_targets is not None:
-            return targets[: self.max_search_targets]
-        return targets
+            targets = targets[: self.max_search_targets]
+        return self.big_tech_targets() + targets
+
+    def big_tech_targets(self) -> list[SearchTarget]:
+        """Searches limited to the big tech company IDs, like the candidate's LinkedIn filter."""
+        if not (self.big_tech_search and self.big_tech_company_ids):
+            return []
+        codes = {
+            "united kingdom": "GB",
+            "italy": "IT",
+            "germany": "DE",
+            "switzerland": "CH",
+            "united states": "US",
+        }
+        return [
+            SearchTarget(
+                job_title=title,
+                country_code=codes.get(location.lower(), "EU"),
+                country_name=location,
+                city="",
+                company_ids=tuple(self.big_tech_company_ids),
+                location_name=location,
+            )
+            for location in self.big_tech_search_locations
+            for title in self.big_tech_search_titles
+        ]
 
 
 DEFAULT_PROFILE = PROJECT_ROOT / "profiles" / "candidate_profile.md"
-DEFAULT_COUNTRY_CODES = ["GB", "DE", "NL", "FR", "ES", "SE", "NO", "CH", "BE", "IT", "PL", "PT"]
+# Every country: outside Italy the visa rule keeps only jobs that sponsor.
+DEFAULT_COUNTRY_CODES = [item["code"] for item in COUNTRIES]
 DEFAULT_COUNTRY_CITIES: dict[str, list[str]] = {}
 
 
 def load_settings() -> Settings:
     _load_dotenv()
+    from job_automation import visa
+
+    work_authorized = [code.upper() for code in _csv(os.getenv("WORK_AUTHORIZED_COUNTRIES"), ["IT"])]
+    visa.configure(work_authorized)
 
     env_country_codes = _optional_csv(os.getenv("SEARCH_COUNTRY_CODES"))
     country_filter = {code.upper() for code in (env_country_codes or DEFAULT_COUNTRY_CODES)}
@@ -276,6 +352,10 @@ def load_settings() -> Settings:
             DEFAULT_PROFILE,
         )
         or DEFAULT_PROFILE,
+        candidate_name=os.getenv("CANDIDATE_NAME") or "Ermias Mulugeta Teklehaimanot",
+        candidate_location=os.getenv("CANDIDATE_LOCATION") or "Pisa, Italy",
+        candidate_brief_path=_path(os.getenv("CANDIDATE_BRIEF_PATH")),
+        work_authorized_countries=work_authorized,
         job_titles=_csv(os.getenv("JOB_TITLES"), list(JOB_TITLES)),
         country_job_titles=_country_job_titles(os.getenv("COUNTRY_JOB_TITLES")),
         countries=countries,
@@ -307,6 +387,11 @@ def load_settings() -> Settings:
             default=True,
         ),
         keep_unknown_company_scope=_as_bool(os.getenv("KEEP_UNKNOWN_COMPANY_SCOPE")),
+        require_visa_sponsorship_offer=_as_bool(
+            os.getenv("REQUIRE_VISA_SPONSORSHIP_OFFER"),
+            default=True,
+        ),
+        uk_sponsor_register=_as_bool(os.getenv("UK_SPONSOR_REGISTER"), default=True),
         company_scope_batch_size=int(os.getenv("COMPANY_SCOPE_BATCH_SIZE", "25")),
         openai_api_key=os.getenv("OPENAI_API_KEY") or None,
         openai_model=os.getenv("OPENAI_MODEL", "gpt-4.1-mini"),
@@ -318,6 +403,19 @@ def load_settings() -> Settings:
         google_sheets_spreadsheet_id=os.getenv("GOOGLE_SHEETS_SPREADSHEET_ID") or None,
         google_sheets_worksheet=os.getenv("GOOGLE_SHEETS_WORKSHEET") or "Jobs",
         google_sheets_remote_jobs_worksheet=os.getenv("GOOGLE_SHEETS_REMOTE_JOBS_WORKSHEET") or "remote-jobs",
+        google_sheets_faang_jobs_worksheet=os.getenv("GOOGLE_SHEETS_FAANG_JOBS_WORKSHEET") or "faang-jobs",
+        faang_companies=_csv(os.getenv("FAANG_COMPANIES"), DEFAULT_FAANG_COMPANIES),
+        big_tech_search=_as_bool(os.getenv("BIG_TECH_SEARCH"), default=True),
+        big_tech_company_ids=[
+            int(item)
+            for item in _csv(os.getenv("BIG_TECH_LINKEDIN_COMPANY_IDS"), [str(i) for i in BIG_TECH_LINKEDIN_COMPANY_IDS])
+            if item.isdigit()
+        ],
+        big_tech_search_titles=_csv(os.getenv("BIG_TECH_SEARCH_TITLES"), ["Software Engineer", "Backend Engineer"]),
+        big_tech_search_locations=_csv(
+            os.getenv("BIG_TECH_SEARCH_LOCATIONS"), ["European Union", "United Kingdom"]
+        ),
+        big_tech_results_per_search=int(os.getenv("BIG_TECH_RESULTS_PER_SEARCH", "50")),
         google_sheets_phd_report_worksheet=os.getenv(
             "GOOGLE_SHEETS_PHD_REPORT_WORKSHEET",
             "phd-research-report",

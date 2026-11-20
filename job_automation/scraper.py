@@ -57,7 +57,12 @@ class JobScraper:
         _load_scrape_jobs()
 
         targets = self.settings.build_targets()
-        random.shuffle(targets)
+        # Big tech (company-ID) searches go first, before any LinkedIn rate
+        # limit can hit; the regular searches are shuffled as before.
+        big_tech = [target for target in targets if target.company_ids]
+        regular = [target for target in targets if not target.company_ids]
+        random.shuffle(regular)
+        targets = big_tech + regular
         start = time.time()
         all_jobs: list[JobListing] = []
         batch_size = self.settings.effective_batch_size()
@@ -90,17 +95,12 @@ class JobScraper:
                     for target in batch
                 }
 
-                for future in as_completed(
-                    futures,
-                    timeout=self.settings.scraper_timeout_seconds + 30,
-                ):
+                # A search cannot be cancelled once LinkedIn is answering, and the
+                # pool waits for it on exit anyway, so wait for every search and
+                # keep its jobs. A slow search is logged, never fatal.
+                for future in futures:
                     try:
-                        all_jobs.extend(
-                            future.result(timeout=self.settings.scraper_timeout_seconds)
-                        )
-                    except TimeoutError:
-                        logger.warning("Batch %s timed out for %s", batch_number, futures[future])
-                        continue
+                        all_jobs.extend(future.result())
                     except Exception:
                         logger.exception(
                             "Batch %s failed for %s",
@@ -168,6 +168,12 @@ class JobScraper:
             if target.remote:
                 params["is_remote"] = True
 
+            if target.company_ids:
+                params["linkedin_company_ids"] = list(target.company_ids)
+                # Indeed is not searched, but jobspy still validates this field.
+                params["country_indeed"] = "worldwide"
+                params["results_wanted"] = self.settings.big_tech_results_per_search
+
             dataframe = scrape_jobs(**params)
             if dataframe is None or len(dataframe) == 0:
                 logger.info(
@@ -185,6 +191,8 @@ class JobScraper:
 
                 raw_payload = row.to_dict()
                 raw_payload["search_target_remote"] = target.remote
+                if target.company_ids:
+                    raw_payload["big_tech_search"] = True
 
                 listing = JobListing(
                     job_title=self._clean_text(row.get("title", "")),
@@ -239,7 +247,8 @@ class JobScraper:
     @staticmethod
     def _serialize_job(job: JobListing) -> dict:
         payload = asdict(job)
-        payload["raw"] = {}
+        # Drop the bulky raw row, but keep the flag that routes the job to the big tech sheet.
+        payload["raw"] = {"big_tech_search": True} if (job.raw or {}).get("big_tech_search") else {}
         return payload
 
     @staticmethod

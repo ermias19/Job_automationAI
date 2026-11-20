@@ -1,0 +1,18 @@
+Subject: $role in $company
+Buongiorno $first_name,
+
+$intro_line
+? $sponsor_line
+? $note
+
+$pitch
+? $availability
+
+Allego il mio CV. Avrebbe 15 minuti per una breve chiamata?
+
+Cordiali saluti,
+$my_name
+? $my_linkedin
+? $my_phone
+
+$footer_line

@@ -1,0 +1,3 @@
+Hi $first_name, this is $my_name. I got your number from $phone_source. $intro_line
+? $sponsor_line
+If you'd rather not be contacted here, just say so and I won't message again.

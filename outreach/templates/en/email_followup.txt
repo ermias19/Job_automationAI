@@ -1,0 +1,11 @@
+Subject: Re: $role at $company
+Hi $first_name,
+
+A short follow-up on my note about the $role role at $company.
+? $sponsor_followup
+If someone else handles this role, I'd be grateful if you could point me to them.
+
+Thanks,
+$my_name
+
+$footer_line

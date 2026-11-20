@@ -1,0 +1,1 @@
+Buongiorno $first_name, $intro_inline Sono un ingegnere software Python a Pisa e vorrei collegarmi. Grazie, $my_first_name
