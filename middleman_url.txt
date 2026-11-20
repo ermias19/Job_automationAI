@@ -1,0 +1,3 @@
+# Owner: after deploying apps_script/middleman, put the web app URL (ending in /exec) on the next line and commit it.
+# It is not a secret: people use it to send `main.py join` requests, which you approve by email.
+https://script.google.com/macros/s/AKfycbyYFpzJr16NkWcuP-YIXbI5XVUh7UzRRY1qkUjOlKiq5rJ3zCia8WXFDWKCnlNjLBOuUA/exec
